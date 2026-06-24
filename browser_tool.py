@@ -12,6 +12,7 @@ from gpt_oss.tools.simple_browser.simple_browser_tool import SimpleBrowserTool
 from gpt_oss.tools.simple_browser.backend import Backend, BackendError
 from gpt_oss.tools.simple_browser.page_contents import PageContents, process_html
 import config
+import requests
 
 logger = logging.getLogger("BrowserAgent.BrowserTool")
 
@@ -39,18 +40,37 @@ class FreeDuckDuckGoBackend(Backend):
                 logger.warning(f"Failed to parse redirect URL '{url}': {e}")
         return url
 
+    def _get_headers_for_url(self, url: str) -> dict[str, str]:
+        try:
+            parsed = urlparse(url)
+            domain = parsed.netloc.lower()
+        except Exception:
+            domain = ""
+
+        # Wikipedia requires a descriptive User-Agent complying with their API guidelines
+        if "wikipedia.org" in domain:
+            return {
+                "User-Agent": "Mozilla/5.0 (compatible; GPT-OSS-Agent/1.0; +mailto:contact@example.com)",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            }
+
+        # Full set of browser headers for other sites to bypass Cloudflare
+        return {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip, deflate",
+            "Connection": "keep-alive",
+            "Upgrade-Insecure-Requests": "1",
+        }
+
     async def search(
         self, query: str, topn: int, session: ClientSession
     ) -> PageContents:
         logger.info(f"Performing free search via DuckDuckGo Lite for: '{query}'")
         search_url = "https://lite.duckduckgo.com/lite/"
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/115.0.0.0 Safari/537.36"
-            )
-        }
+        headers = self._get_headers_for_url(search_url)
         params = {"q": query}
         try:
             async with session.get(search_url, headers=headers, params=params, timeout=15) as resp:
@@ -123,20 +143,17 @@ class FreeDuckDuckGoBackend(Backend):
 
     async def fetch(self, url: str, session: ClientSession) -> PageContents:
         logger.info(f"Performing free fetch for: '{url}'")
-        headers = {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/115.0.0.0 Safari/537.36"
-            )
-        }
         is_view_source = url.startswith("view-source:")
         fetch_url = url[len("view-source:"):] if is_view_source else url
+        headers = self._get_headers_for_url(fetch_url)
 
         try:
-            async with session.get(fetch_url, headers=headers, timeout=15) as resp:
-                resp.raise_for_status()
-                html_text = await resp.text()
+            def _sync_fetch():
+                return requests.get(fetch_url, headers=headers, timeout=15)
+
+            resp = await asyncio.to_thread(_sync_fetch)
+            resp.raise_for_status()
+            html_text = resp.text
 
             return process_html(
                 html=html_text,
@@ -158,6 +175,7 @@ class BrowserTool:
         self.timeout = timeout
         self.backend = FreeDuckDuckGoBackend()
         self.simple_browser = SimpleBrowserTool(backend=self.backend)
+        self.last_opened_text = ""
 
     def _run_sync(self, generator) -> str:
         """Helper to run async generators, extract the first message text, and close the generator."""
@@ -199,22 +217,37 @@ class BrowserTool:
         generator = self.simple_browser.search(query=query)
         return self._run_sync(generator)
 
-    def open(self, url: str) -> str:
-        """Fetch and extract webpage content using SimpleBrowserTool."""
-        logger.info(f"BrowserTool open URL: '{url}'")
-        generator = self.simple_browser.open(id=url)
-        return self._run_sync(generator)
+    def open(self, id_or_url: Any) -> str:
+        """Fetch and extract webpage content using SimpleBrowserTool, supporting link IDs or URLs."""
+        logger.info(f"BrowserTool open target: '{id_or_url}'")
+        
+        target_id = id_or_url
+        if isinstance(id_or_url, str) and id_or_url.strip().isdigit():
+            target_id = int(id_or_url.strip())
+            
+        generator = self.simple_browser.open(id=target_id)
+        res = self._run_sync(generator)
+        self.last_opened_text = res
+        return res
 
     def find(self, text: str, keyword: str) -> str:
         """Find matching sections in page content using keyword."""
         logger.info(f"BrowserTool find keyword: '{keyword}'")
-        if text:
+        
+        is_last_opened = False
+        if text and hasattr(self, "last_opened_text") and self.last_opened_text:
+            clean_text = text.split("\n\n[TRUNCATED")[0]
+            if self.last_opened_text.startswith(clean_text[:500]):
+                is_last_opened = True
+
+        if not text or is_last_opened:
+            # Use SimpleBrowserTool's native find which runs on the state page
+            generator = self.simple_browser.find(pattern=keyword)
+            return self._run_sync(generator)
+        else:
             # Fallback to local keyword filtering if raw text is provided
             keyword_lower = keyword.lower()
             paragraphs = text.split("\n")
             matches = [p.strip() for p in paragraphs if p.strip() and keyword_lower in p.lower()]
             return "\n".join(matches)
-        else:
-            # Use SimpleBrowserTool's native find which runs on the state page
-            generator = self.simple_browser.find(pattern=keyword)
-            return self._run_sync(generator)
+

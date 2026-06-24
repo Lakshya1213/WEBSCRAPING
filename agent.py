@@ -64,16 +64,20 @@ class BrowserAgent:
                 "type": "function",
                 "function": {
                     "name": "open",
-                    "description": "Fetch the webpage content at the specified URL and extract clean text content.",
+                    "description": (
+                        "Fetch the webpage content and extract clean text content. You can pass either "
+                        "a link ID number (e.g. '0', '1', '2' from the search results in brackets) "
+                        "or a direct URL string."
+                    ),
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "url": {
+                            "id": {
                                 "type": "string",
-                                "description": "The URL of the page to open and retrieve content from."
+                                "description": "The link ID (e.g. '0', '1', '2') or the direct URL of the page to open."
                             }
                         },
-                        "required": ["url"]
+                        "required": ["id"]
                     }
                 }
             },
@@ -82,20 +86,15 @@ class BrowserAgent:
                 "function": {
                     "name": "find",
                     "description": (
-                        "Find specific sections, sentences, or paragraphs in a page text that contain "
-                        "the specified keyword. If you omit the 'text' argument, the tool will automatically "
-                        "search inside the content of the webpage you opened last."
+                        "Find specific sections, sentences, or paragraphs in the webpage you opened last "
+                        "that contain the specified keyword (case-insensitive)."
                     ),
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "text": {
-                                "type": "string",
-                                "description": "Optional. The full text content to search within. If omitted, uses the last opened webpage."
-                            },
                             "keyword": {
                                 "type": "string",
-                                "description": "The keyword or phrase to match (case-insensitive)."
+                                "description": "The keyword or phrase to search for."
                             }
                         },
                         "required": ["keyword"]
@@ -104,7 +103,7 @@ class BrowserAgent:
             }
         ]
 
-    def run(self, user_prompt: str, max_iterations: int = 8) -> str:
+    def run(self, user_prompt: str, max_iterations: int = 12) -> str:
         """
         Execute the agent loop to answer a prompt. The agent can invoke tools,
         process outputs, and loop until it produces the final answer.
@@ -200,8 +199,8 @@ class BrowserAgent:
                         tool_output = search_results
 
                     elif function_name == "open":
-                        url = function_args.get("url", "")
-                        page_content = self.browser.open(url)
+                        target_id = function_args.get("id") or function_args.get("url", "")
+                        page_content = self.browser.open(target_id)
                         # Store in state
                         self.last_opened_text = page_content
 
@@ -216,14 +215,9 @@ class BrowserAgent:
                             tool_output = page_content
 
                     elif function_name == "find":
-                        text = function_args.get("text") or self.last_opened_text
                         keyword = function_args.get("keyword", "")
-
-                        if not text:
-                            tool_output = "Error: No text content provided to search, and no webpage has been opened yet."
-                        else:
-                            matches = self.browser.find(text, keyword)
-                            tool_output = matches
+                        matches = self.browser.find(self.last_opened_text, keyword)
+                        tool_output = matches
 
                     else:
                         tool_output = f"Error: Function '{function_name}' is not supported."
