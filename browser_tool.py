@@ -137,8 +137,11 @@ class FreeDuckDuckGoBackend(Backend):
                 display_urls=True,
                 session=session,
             )
+        except (requests.exceptions.RequestException, BackendError) as e:
+            logger.warning(f"Search failed for query '{query}': {e}")
+            raise BackendError(f"Search failed for query '{query}': {str(e)}") from e
         except Exception as e:
-            logger.error(f"Error during search: {e}", exc_info=True)
+            logger.error(f"Unexpected error during search for '{query}': {e}", exc_info=True)
             raise BackendError(f"Search failed for query '{query}': {str(e)}") from e
 
     async def fetch(self, url: str, session: ClientSession) -> PageContents:
@@ -148,6 +151,14 @@ class FreeDuckDuckGoBackend(Backend):
         headers = self._get_headers_for_url(fetch_url)
 
         try:
+            parsed = urlparse(fetch_url)
+            domain = parsed.netloc.lower()
+            
+            # Skip known mobile app store links and deep links
+            app_domains = ["app.link", "play.google.com", "apps.apple.com", "itunes.apple.com"]
+            if any(app_dom in domain for app_dom in app_domains):
+                raise BackendError("URL is a mobile app link or app store page, not a standard webpage.")
+
             def _sync_fetch():
                 return requests.get(fetch_url, headers=headers, timeout=15)
 
@@ -162,8 +173,11 @@ class FreeDuckDuckGoBackend(Backend):
                 display_urls=True,
                 session=session,
             )
+        except (requests.exceptions.RequestException, BackendError) as e:
+            logger.warning(f"Fetch failed for URL '{url}': {e}")
+            raise BackendError(f"Fetch failed for URL '{url}': {str(e)}") from e
         except Exception as e:
-            logger.error(f"Error during fetch: {e}", exc_info=True)
+            logger.error(f"Unexpected error during fetch of '{url}': {e}", exc_info=True)
             raise BackendError(f"Fetch failed for URL '{url}': {str(e)}") from e
 
 class BrowserTool:

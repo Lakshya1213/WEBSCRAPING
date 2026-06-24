@@ -223,7 +223,11 @@ class BrowserAgent:
                         tool_output = f"Error: Function '{function_name}' is not supported."
 
                 except Exception as tool_err:
-                    logger.error(f"Exception during tool execution of '{function_name}': {tool_err}", exc_info=True)
+                    from gpt_oss.tools.simple_browser.backend import BackendError
+                    if isinstance(tool_err, BackendError) or "Fetch failed" in str(tool_err) or "Search failed" in str(tool_err):
+                        logger.warning(f"Tool '{function_name}' returned expected error: {tool_err}")
+                    else:
+                        logger.error(f"Unexpected exception during tool execution of '{function_name}': {tool_err}", exc_info=True)
                     tool_output = f"Error executing tool '{function_name}': {str(tool_err)}"
 
                 # Append tool response
